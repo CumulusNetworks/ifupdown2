@@ -1129,7 +1129,10 @@ class _NetlinkCache:
         """
         try:
             with self._cache_lock:
-                return self._link_cache[ifname].attributes[Link.IFLA_LINKINFO].value[Link.IFLA_INFO_DATA][Link.IFLA_BR_VLAN_FILTERING]
+                linkinfo = self._link_cache[ifname].attributes[Link.IFLA_LINKINFO].value
+                if linkinfo.get(Link.IFLA_INFO_KIND) != "bridge":
+                    return False
+                return linkinfo[Link.IFLA_INFO_DATA][Link.IFLA_BR_VLAN_FILTERING]
         except (KeyError, AttributeError):
             return False
         except TypeError as e:
