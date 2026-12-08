@@ -2035,8 +2035,15 @@ class bridge(Bridge, moduleBase):
             # bridge doesn't exist
             return
 
+        # A cycled port is back in the bridge with the kernel's default brport
+        # attributes, but the cache can still hold the values from before the
+        # cycle until the listener thread processes the RTM_NEWLINK. Handle it
+        # like a newly enslaved port so every attribute is re-applied.
+        cycled_ports = []
+
         if not should_enslave_port and not self.cumulus:
-            self.cycle_vxlan_brport_on_vni_change(bridge_name, ifaceobj)
+            if self.cycle_vxlan_brport_on_vni_change(bridge_name, ifaceobj):
+                cycled_ports.append(ifaceobj.name)
 
         # check for bridge-learning on l2 vni in evpn setup
         self.syntax_check_learning_l2_vni_evpn(ifaceobj)
@@ -2056,7 +2063,8 @@ class bridge(Bridge, moduleBase):
         self.up_apply_brports_attributes(target_ports=[ifaceobj.name],
                                          ifaceobj=bridge_ifaceobj,
                                          ifaceobj_getfunc=ifaceobj_getfunc,
-                                         bridge_vlan_aware=vlan_aware_bridge)
+                                         bridge_vlan_aware=vlan_aware_bridge,
+                                         newly_enslaved_ports=cycled_ports)
 
         ifaceobj.module_flags[self.name] = ifaceobj.module_flags.setdefault(self.name, 0) | BridgeFlags.PORT_PROCESSED
 
@@ -2154,6 +2162,20 @@ class bridge(Bridge, moduleBase):
         # if kind and ifla_info_data are set they will be added to the
         # netlink request on the VXLAN brport, to sync IFLA_VXLAN_LEARNING
         return kind, ifla_info_data
+
+    def get_cached_brport_attribute(self, brport_name, nl_attr, newly_enslaved_ports, default=None):
+        """
+        Return a cached IFLA_INFO_SLAVE_DATA attribute of a bridge port.
+
+        A port that was just enslaved, or cycled out of and back into the
+        bridge, has the kernel's default brport attributes. Until the listener
+        thread processes the RTM_NEWLINK for it, the cache can still hold the
+        values from its previous enslavement, so don't trust the cache for
+        those ports and return default instead.
+        """
+        if brport_name in newly_enslaved_ports:
+            return default
+        return self.cache.get_link_info_slave_data_attribute(brport_name, nl_attr, default=default)
 
     def up_apply_brports_attributes(self, ifaceobj, ifaceobj_getfunc, bridge_vlan_aware, target_ports=[], newly_enslaved_ports=[]):
         ifname = ifaceobj.name
@@ -2423,7 +2445,12 @@ class bridge(Bridge, moduleBase):
                         # is on and mcsnoop is on (or mcsnoop is already enabled on the
                         # bridge, set 'bridge-portmcrouter 2' on vxlan ports (if not set by the user)
                         if not brport_ifla_info_slave_data.get(Link.IFLA_BRPORT_MULTICAST_ROUTER) \
-                                and self.cache.get_bridge_port_multicast_router(brport_name) != 2:
+                                and self.get_cached_brport_attribute(
+                                    brport_name,
+                                    Link.IFLA_BRPORT_MULTICAST_ROUTER,
+                                    newly_enslaved_ports,
+                                    default=1
+                                ) != 2:
                             brport_ifla_info_slave_data[Link.IFLA_BRPORT_MULTICAST_ROUTER] = 2
                             self.logger.info("%s: %s: vxlan bridge igmp snooping: enable port multicast router" % (ifname, brport_name))
 
@@ -2454,9 +2481,10 @@ class bridge(Bridge, moduleBase):
                     else:
                         config_neigh_suppress = int(utils.get_boolean_from_string(user_config_neigh_suppress))
 
-                    brport_neigh_suppress_cached_value = self.cache.get_link_info_slave_data_attribute(
+                    brport_neigh_suppress_cached_value = self.get_cached_brport_attribute(
                         brport_name,
-                        Link.IFLA_BRPORT_NEIGH_SUPPRESS
+                        Link.IFLA_BRPORT_NEIGH_SUPPRESS,
+                        newly_enslaved_ports
                     )
 
                     if config_neigh_suppress != brport_neigh_suppress_cached_value:
@@ -2483,9 +2511,10 @@ class bridge(Bridge, moduleBase):
 
                     if brport_ifaceobj.link_privflags & ifaceLinkPrivFlags.SINGLE_VXLAN:
                         single_vxlan_device_ifaceobj = brport_ifaceobj
-                        brport_vlan_tunnel_cached_value = self.cache.get_link_info_slave_data_attribute(
+                        brport_vlan_tunnel_cached_value = self.get_cached_brport_attribute(
                             brport_name,
-                            Link.IFLA_BRPORT_VLAN_TUNNEL
+                            Link.IFLA_BRPORT_VLAN_TUNNEL,
+                            newly_enslaved_ports
                         )
 
                         if not brport_vlan_tunnel_cached_value:
@@ -2802,7 +2831,7 @@ class bridge(Bridge, moduleBase):
                 raise
             self.logger.debug(f"tc quote failure: {str(e)}")
 
-    def cycle_vxlan_brport_on_vni_change(self, bridge_name: str, ifaceobj: iface):
+    def cycle_vxlan_brport_on_vni_change(self, bridge_name: str, ifaceobj: iface) -> bool:
         """
         Cycle VXLAN bridge port if VNI-to-VLAN mapping has changed.
 
@@ -2810,14 +2839,18 @@ class bridge(Bridge, moduleBase):
         If so, it cycles the VXLAN port (removes it from the bridge and re-adds it) to ensure
         proper updating of the VNI-VLAN mappings.
 
+        Re-adding the port resets its bridge port attributes to the kernel
+        defaults, so the caller must re-apply all of them without trusting
+        the cache (see up_bridge_port).
+
         Args:
             bridge_name (str): Name of the bridge
             ifaceobj (object): Interface object containing new configuration
         Returns:
-            None
+            bool: True if the port was cycled
         """
         if not ifaceobj.link_privflags & ifaceLinkPrivFlags.SINGLE_VXLAN:
-            return
+            return False
 
         ifname: str = ifaceobj.name
         old_vlan_vni_map: dict = {}
@@ -2846,6 +2879,9 @@ class bridge(Bridge, moduleBase):
             self.logger.info(f"{ifname}: cycling VXLAN port from bridge '{bridge_name}' due to VNI reuse ({', '.join(reused_vnis)})")
             self.netlink.link_set_nomaster(ifname)
             self.netlink.link_set_master(ifname, bridge_name)
+            return True
+
+        return False
 
     def up_bridge(self, ifaceobj, ifaceobj_getfunc):
         ifname = ifaceobj.name
