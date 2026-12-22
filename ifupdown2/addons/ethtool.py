@@ -152,7 +152,17 @@ class ethtool(Addon, moduleBase):
         # keep a list of iface objects who have modified link attributes
         self.ifaceobjs_modified_configs = []
         # Cache for features
-        self.feature_cache = None
+        self.feature_cache = {}
+
+        self.offload_map = {
+            'gro': 'generic-receive-offload',
+            'lro': 'large-receive-offload',
+            'gso': 'generic-segmentation-offload',
+            'tso': 'tcp-segmentation-offload',
+            'ufo': 'udp-fragmentation-offload',
+            'rx': 'rx-checksumming',
+            'tx': 'tx-checksumming',
+        }
 
         self.ethtool_ignore_errors = policymanager.policymanager_api.get_module_globals(
             module_name=self.__class__.__name__,
@@ -604,41 +614,15 @@ class ethtool(Addon, moduleBase):
                 output = utils.exec_command('%s --show-fec %s'%
                                             (utils.ethtool_cmd, ifaceobj.name))
                 attr_value = self.get_fec_encoding(ethtool_output=output)
-            elif attr == 'gro':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='generic-receive-offload')
-            elif attr == 'lro':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='large-receive-offload')
-            elif attr == 'gso':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='generic-segmentation-offload')
-            elif attr == 'tso':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='tcp-segmentation-offload')
-            elif attr == 'ufo':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='udp-fragmentation-offload')
-            elif attr == 'rx':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='rx-checksumming')
-            elif attr == 'tx':
-                if not self.feature_cache:
-                    self.feature_cache = utils.exec_command('%s --show-features %s'%
-                                            (utils.ethtool_cmd, ifaceobj.name))
-                attr_value = self.get_offload_setting(ethtool_output=self.feature_cache, setting='tx-checksumming')
+            elif attr in self.offload_map:
+                if ifaceobj.name not in self.feature_cache:
+                    self.feature_cache[ifaceobj.name] = utils.exec_command(
+                        '%s --show-features %s' % (utils.ethtool_cmd, ifaceobj.name)
+                    )
+                attr_value = self.get_offload_setting(
+                    ethtool_output=self.feature_cache[ifaceobj.name],
+                    setting=self.offload_map[attr],
+                )
             else:
                 attr_value = self.io.read_file_oneline('/sys/class/net/%s/%s' % \
                                                       (ifaceobj.name, attr))
