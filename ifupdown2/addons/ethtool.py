@@ -565,19 +565,17 @@ class ethtool(Addon, moduleBase):
         return(None)
 
     def get_offload_setting(self, ethtool_output, setting):
-
-        value = None
-
         for line in ethtool_output.splitlines():
-            if setting in line:
-                if 'on' in line:
-                    value = 'on'
-                elif 'off' in line:
-                    value = 'off'
+            name, sep, state = line.partition(':')
+            if not sep or name.strip() != setting:
+                continue
 
-                break
+            words = state.split()
+            if words and words[0] in ('on', 'off'):
+                return words[0]
+            return None
 
-        return value
+        return None
 
     def get_ring_setting(self, ethtool_output, setting, get_ring_max=False):
         value = None
